@@ -1,15 +1,15 @@
 {
-  "week_start": "2026-11-09",
+  "week_start": "2026-11-16",
   "days": [
     {
-      "date": "2026-11-09",
+      "date": "2026-11-16",
       "weekday": "Monday",
       "no_school": false,
       "note": null,
       "categories": {
         "Lunch Entree": [
-          "HLP Chicken Bowl",
-          "Grilled Cheese Sandwich (2 MMA/2WG)",
+          "Walking Taco",
+          "Veggie Walking Taco",
           "Pepperoni Pizza",
           "Vegetarian Pizza",
           "Spicy Chicken Lavash Wrap",
@@ -25,12 +25,12 @@
           "Seasonal Fruit Variety",
           "Juice Variety 4oz"
         ],
-        "Grains": [
-          "Artisan Dinner Roll"
-        ],
         "Milk": [
           "1%  White Milk, 8oz",
           "Fat Free Chocolate Milk"
+        ],
+        "Misc.": [
+          "Mini BeneFIT Bar"
         ],
         "Condiments": [
           "Tapatio Hot Sauce Packet",
@@ -40,20 +40,20 @@
       }
     },
     {
-      "date": "2026-11-10",
+      "date": "2026-11-17",
       "weekday": "Tuesday",
       "no_school": false,
       "note": null,
       "categories": {
         "Lunch Entree": [
-          "Newton Flammin' Fried Rice",
-          "Tofu Fried Rice",
+          "Birria Taco Plate",
+          "Veggie Taco Plate",
           "Spicy Chicken Sandwich",
           "Chicken Sandwich (2 MMA, 3 WG)",
-          "Spicy Hawaiian Pizza",
+          "Sausage Pizza",
           "Cheese Pizza",
-          "Chicken Salad Wrap",
           "Fruit Parfait",
+          "Snack-cuterie Tray",
           "Chef's Salad w/ Dinner roll"
         ],
         "Vegetables": [
@@ -67,6 +67,9 @@
           "1%  White Milk, 8oz",
           "Fat Free Chocolate Milk"
         ],
+        "Misc.": [
+          "Chips, Potato, Classic, 104/ 1oz, Lay's 11045"
+        ],
         "Condiments": [
           "Ketchup Packet",
           "Mayonnaise Packet",
@@ -78,14 +81,48 @@
       }
     },
     {
-      "date": "2026-11-11",
+      "date": "2026-11-18",
       "weekday": "Wednesday",
-      "no_school": true,
-      "note": "Veterans Day",
-      "categories": {}
+      "no_school": false,
+      "note": null,
+      "categories": {
+        "Lunch Entree": [
+          "Orange Chicken Bowl",
+          "Teriyaki Tofu Bowl w/ Broccoli",
+          "Hot Honey Pepperoni Pizza",
+          "Vegetarian Pizza",
+          "Ham & Cheese Croissant",
+          "Vegetarian Kick'n Chicken Wrap",
+          "Antipasto Salad w/ Dinner Roll",
+          "Protein Grab-n-Go"
+        ],
+        "Vegetables": [
+          "Seasonal Vegetables - 1/2 Cup",
+          "Sub Salad"
+        ],
+        "Fruit": [
+          "Seasonal Fruit Variety",
+          "Juice Variety 4oz"
+        ],
+        "Grains": [
+          "Dinner Roll (2 WG)"
+        ],
+        "Milk": [
+          "1%  White Milk, 8oz",
+          "Fat Free Chocolate Milk"
+        ],
+        "Misc.": [
+          "String Cheese (1 MA)"
+        ],
+        "Condiments": [
+          "Tapatio Hot Sauce Packet",
+          "Italian Dressing",
+          "Buttermilk Ranch Dressing"
+        ]
+      }
     },
     {
-      "date": "2026-11-12",
+      "date": "2026-11-19",
       "weekday": "Thursday",
       "no_school": false,
       "note": null,
@@ -93,11 +130,12 @@
         "Lunch Entree": [
           "Cheeseburger (2.75 MMA, 2WG)",
           "Hamburger",
-          "Crispy Fish Burger (2.75 MMA, 2 WG)",
+          "Orange Chicken Bowl (2 MMA, 2 WG)",
+          "Orange Tofu Bowl w/ Broccoli",
           "WIHS Jalapeno Bacon Pizza",
           "Cheese Pizza",
-          "Spicy Chicken Lavash Wrap",
           "Fruit Parfait",
+          "Street Corn Pasta Salad",
           "Chef's Salad w/ Dinner roll"
         ],
         "Vegetables": [
@@ -112,7 +150,7 @@
           "Fat Free Chocolate Milk"
         ],
         "Misc.": [
-          "Funyuns Onion Rings"
+          "String Cheese (1 MA)"
         ],
         "Condiments": [
           "Ketchup Packet",
@@ -125,27 +163,31 @@
       }
     },
     {
-      "date": "2026-11-13",
+      "date": "2026-11-20",
       "weekday": "Friday",
       "no_school": false,
       "note": null,
       "categories": {
         "Lunch Entree": [
-          "Chicken Wings w/ dinner roll",
+          "Turkey & Mashed Potato Bowl",
+          "Spicy Chicken Sandwich",
+          "Chicken Sandwich (2 MMA, 3 WG)",
           "Cheese Pull Aparts (2 MMA, 2 WG)",
           "Egg Salad Sandwich",
           "PB & J Combo",
-          "Protein Grab-n-Go",
-          "Chicken Ranch Salad w/ Dinner Roll",
-          "Kick'n Veggie Salad w/ Dinner Roll"
+          "Protein Grab-n-Go"
         ],
         "Vegetables": [
-          "Seasonal Vegetables - 1/2 Cup",
-          "Baby Carrots - 1/2 Cup"
+          "Baby Carrots - 1/2 Cup",
+          "Seasonal Vegetables - 1/2 Cup"
         ],
         "Fruit": [
           "Seasonal Fruit Variety",
-          "Juice Variety 4oz"
+          "Juice Variety 4oz",
+          "Apple Pie fruit cup"
+        ],
+        "Grains": [
+          "Artisan Dinner Roll"
         ],
         "Desserts": [
           "Brownie"
@@ -155,7 +197,10 @@
           "Fat Free Chocolate Milk"
         ],
         "Condiments": [
-          "General Tso Sauce"
+          "Ketchup Packet",
+          "Mayonnaise Packet",
+          "Mustard Packet",
+          "Tapatio Hot Sauce Packet"
         ]
       }
     }
