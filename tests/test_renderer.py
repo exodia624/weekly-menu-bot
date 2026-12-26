@@ -8,7 +8,9 @@ from PIL import Image, ImageDraw
 from src.menu_parser import MenuDay, WeeklyMenu
 from src.renderer import (
     FOOD_WASTE_FACTS, RenderError, _category_order, _font, _weekly_food_fact,
-    _width, _wrap, render_week,
+    _width, _wrap, render_week, _open_background, _theme, _menu_layout,
+    CANVA_CREAM, LUNCH_BACKGROUND, GREEN, ORANGE, LUNCH_NAVY, LUNCH_TEXT,
+    _read_background, _clean_lunch_background, BUTTERFLY_PLACEMENTS, _butterfly,
 )
 
 
@@ -64,6 +66,51 @@ class RendererTests(unittest.TestCase):
             cover = lunch[0].read_bytes()
             refreshed = render_week(sample_week(), "lunch", root / "lunch")
             self.assertEqual(cover, refreshed[0].read_bytes())
+
+    def test_breakfast_preserves_original_caterpillar_art(self):
+        for name in BUTTERFLY_PLACEMENTS:
+            original = _read_background(name)
+            breakfast = _open_background(name, "nutrition")
+            lunch = _open_background(name, "lunch")
+            self.assertEqual(original.tobytes(), breakfast.tobytes())
+            self.assertEqual(breakfast.getpixel((0, 0)), CANVA_CREAM)
+            self.assertEqual(lunch.getpixel((0, 0)), LUNCH_BACKGROUND)
+        self.assertEqual(_theme("nutrition"), (GREEN, ORANGE))
+        self.assertEqual(_theme("lunch"), (LUNCH_NAVY, LUNCH_TEXT))
+
+    def test_clean_weekday_backdrops_are_identical(self):
+        original = _clean_lunch_background("monday")
+        for name in ("tuesday", "wednesday", "thursday", "friday"):
+            self.assertEqual(original.tobytes(), _clean_lunch_background(name).tobytes())
+
+    def test_butterfly_placements_fit(self):
+        sticker = _butterfly()
+        self.assertEqual(sticker.mode, "RGBA")
+        for name, placements in BUTTERFLY_PLACEMENTS.items():
+            for x, y, w in placements:
+                h = round(sticker.height * w / sticker.width)
+                self.assertLessEqual(x + w, 1080)
+                self.assertLessEqual(y + h, 1350)
+                self.assertTrue(name == "cover" or y >= 1225 or x >= 775)
+
+    def test_short_nutrition_menu_uses_larger_readable_type(self):
+        draw = ImageDraw.Draw(Image.new("RGB", (1080, 1350)))
+        categories = [("Breakfast Entree", ["Cereal", "Parfait"]),
+                      ("Fruit", ["Apple"]), ("Milk", ["Chocolate Milk"])]
+        compact = _menu_layout(draw, categories, 670, 860, "lunch")
+        expanded = _menu_layout(draw, categories, 670, 860, "nutrition")
+        self.assertGreater(max(row[3].size for row in expanded), max(row[3].size for row in compact))
+        self.assertGreater(max(row[2] for row in expanded), max(row[2] for row in compact))
+        self.assertTrue(all(row[1] + _width(draw, row[0], row[3]) <= 670 for row in expanded))
+
+    def test_dense_nutrition_menu_stays_in_bounds(self):
+        draw = ImageDraw.Draw(Image.new("RGB", (1080, 1350)))
+        categories = [("Breakfast Entree", ["Breakfast Burrito with Egg and Cheese"] * 6),
+                      ("Fruit", ["Seasonal Fruit Variety", "Fresh Apple"]),
+                      ("Milk", ["Fat Free Chocolate Milk", "White Milk"])]
+        rows = _menu_layout(draw, categories, 670, 860, "nutrition")
+        self.assertTrue(all(row[1] + _width(draw, row[0], row[3]) <= 670 for row in rows))
+        self.assertTrue(all(row[2] + row[3].size + 5 <= 860 for row in rows))
 
     def test_condiments_are_hidden_and_fact_stable(self):
         menu = sample_week()

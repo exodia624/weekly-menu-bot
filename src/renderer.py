@@ -8,17 +8,22 @@ from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from .menu_parser import MenuDay, WeeklyMenu
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKGROUNDS = ROOT / "assets" / "backgrounds"
 FONTS = ROOT / "assets" / "fonts"
+ILLUSTRATIONS = ROOT / "assets" / "illustrations"
 GENERATED = ROOT / "generated"
 
 GREEN = (39, 112, 66)
 ORANGE = (196, 96, 34)
+LUNCH_BACKGROUND = (216, 235, 250)
+LUNCH_NAVY = (24, 72, 133)
+LUNCH_TEXT = (34, 69, 112)
+CANVA_CREAM = (255, 246, 234)
 SIZE = (1080, 1350)
 KINDS = {"lunch", "nutrition"}
 
@@ -163,25 +168,32 @@ def _category_order(categories: dict[str, list[str]], kind="lunch"):
     return sorted(visible.items(), key=lambda pair: priority.get(pair[0].casefold(), len(priority)))
 
 
-def _menu_layout(draw, categories, width, available_height):
+def _menu_layout(draw, categories, width, available_height, kind="lunch"):
     """Measure and fit exactly the same text that will be drawn.
 
     Layout entries are (text, x-offset, y-offset, font).  The full original
     text is retained; if it cannot fit, stop rather than crop or omit food.
     """
-    for item_size in range(27, 17, -1):
+    # Nutrition menus have fewer options; enlarge them to use the poster.
+    # Keep the lunch typography compact for its larger number of options.
+    for item_size in range(46 if kind == "nutrition" else 27, 17, -1):
         heading = _font(item_size + 10)
         font = _font(item_size)
         indent = max(24, item_size + 3)
         line_gap = max(2, item_size // 4)
         category_gap = max(5, item_size // 2)
+        heading_gap = 7
+        if kind == "nutrition" and item_size > 27:
+            line_gap = max(10, item_size // 3)
+            category_gap = max(24, item_size)
+            heading_gap = 15
         rows = []
         y = 0
         for category, items in categories:
             for line in _wrap(draw, category.upper(), heading, width):
                 rows.append((line, 0, y, heading))
                 y += _line_height(draw, line, heading)
-            y += 7
+            y += heading_gap
             for item in items:
                 lines = _wrap(draw, item, font, width - indent - 20)
                 if not lines:
@@ -203,7 +215,36 @@ def _weekly_food_fact(menu: WeeklyMenu):
     return FOOD_WASTE_FACTS[int.from_bytes(digest[:4], "big") % len(FOOD_WASTE_FACTS)]
 
 
-def _open_background(name: str):
+def _blue_background(image: Image.Image) -> Image.Image:
+    """Tint only cream-like pixels, feathering illustration edges."""
+    diff = ImageChops.difference(image, Image.new("RGB", image.size, CANVA_CREAM))
+    red, green, blue = diff.split()
+    distance = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    mask = distance.point([255 if n <= 5 else max(0, round(255 * (40 - n) / 35))
+                           for n in range(256)])
+    tint = Image.new("RGB", image.size, LUNCH_BACKGROUND)
+    return Image.composite(tint, image, mask)
+
+
+# Keep the original Canva assets unchanged for breakfast. All weekday fruit
+# artwork is identical, so clean sections of Monday/Thursday provide an exact
+# caterpillar-free reference for lunch, including fruit edges.
+# Placements stay outside the typography and menu-content rectangles.
+BUTTERFLY_PLACEMENTS = {
+    "cover": [(255, 12, 168), (545, 845, 190)],
+    "monday": [(185, 1225, 175)],
+    "tuesday": [(790, 782, 180)],
+    "wednesday": [(795, 283, 185)],
+    "thursday": [(820, 655, 180)],
+    "friday": [(850, 476, 185)],
+}
+
+
+def _theme(kind: str):
+    return (LUNCH_NAVY, LUNCH_TEXT) if kind == "lunch" else (GREEN, ORANGE)
+
+
+def _read_background(name: str):
     try:
         with Image.open(BACKGROUNDS / f"{name}.png") as source:
             image = source.convert("RGB")
@@ -211,6 +252,54 @@ def _open_background(name: str):
         raise RenderError(f"Required {name} background is missing or invalid.") from None
     if image.size != SIZE:
         raise RenderError(f"Expected a 1080 x 1350 {name} background.")
+    return image
+
+
+def _clean_lunch_background(name: str):
+    if name != "cover":
+        image = _read_background("monday")
+        # Monday's only caterpillar is in the lower left; Thursday is
+        # identical in that region but has its caterpillar at the top.
+        image.paste(_read_background("thursday").crop((0, 1200, 720, 1350)), (0, 1200))
+        return image
+
+    image = _read_background("cover")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((277, 60, 435, 165), fill=CANVA_CREAM)
+    # Remove the little caterpillar clinging to the grill leg; preserve the
+    # straight leg by matching its linen-like green color and sloping edges.
+    draw.rectangle((605, 863, 694, 949), fill=CANVA_CREAM)
+    leg_color = image.getpixel((685, 850))
+    draw.polygon([(673, 863), (692, 863), (677, 949), (657, 949)], fill=leg_color)
+    return image
+
+
+@lru_cache(maxsize=1)
+def _butterfly():
+    try:
+        with Image.open(ILLUSTRATIONS / "lunch-butterfly.png") as source:
+            image = source.convert("RGBA")
+            alpha = image.getchannel("A")
+            # Trim transparent padding before proportional placement.
+            bounds = alpha.point(lambda n: 255 if n > 12 else 0).getbbox()
+            if not bounds:
+                raise ValueError("Empty butterfly image")
+            return image.crop(bounds)
+    except (OSError, ValueError):
+        raise RenderError("Required lunch-butterfly.png is missing or invalid.") from None
+
+
+def _open_background(name: str, kind="lunch"):
+    if kind == "nutrition":
+        return _read_background(name)
+    image = _blue_background(_clean_lunch_background(name))
+    sticker = _butterfly()
+    for x, y, width in BUTTERFLY_PLACEMENTS[name]:
+        height = round(sticker.height * width / sticker.width)
+        if x + width > image.width or y + height > image.height:
+            raise RenderError("Butterfly artwork exceeds the poster.")
+        resized = sticker.resize((width, height), Image.Resampling.LANCZOS)
+        image.paste(resized, (x, y), resized)
     return image
 
 
@@ -240,23 +329,24 @@ def render_cover(menu: WeeklyMenu, kind="lunch", output_dir=None):
         raise RenderError("Unknown menu kind.")
     output_dir = Path(output_dir) if output_dir is not None else GENERATED / kind / menu.monday.isoformat()
     output_dir.mkdir(parents=True, exist_ok=True)
-    image = _open_background("cover")
+    image = _open_background("cover", kind)
+    primary, accent = _theme(kind)
     draw = ImageDraw.Draw(image)
 
-    # Keep the approved lunch title and asset; distinguish the new carousel.
+    # Keep the approved lunch title; distinguish the breakfast carousel.
     title = "GAWHS MENU" if kind == "lunch" else "BREAKFAST / NUTRITION"
     date_label = f"{menu.monday:%m/%d} - {menu.days[-1].day:%m/%d}"
     title_font = _fit_font(draw, title, 850, 120, 54, _display_font, max_height=145)
-    _center(draw, title, (115, 130, 965, 285), title_font, GREEN)
+    _center(draw, title, (115, 130, 965, 285), title_font, primary)
     date_font = _fit_font(draw, date_label, 600, 66, 42)
-    _center(draw, date_label, (240, 295, 840, 375), date_font, GREEN)
+    _center(draw, date_label, (240, 295, 840, 375), date_font, primary)
 
     heading = "DID YOU KNOW?"
     heading_font = _fit_font(draw, heading, 500, 48, 34)
-    _center(draw, heading, (290, 1050, 790, 1120), heading_font, ORANGE)
+    _center(draw, heading, (290, 1050, 790, 1120), heading_font, accent)
     fact = _weekly_food_fact(menu)
     # The old cover used a compact fact. Keep it inside the same lower panel.
-    _draw_paragraph(draw, fact, (130, 1125, 950, 1310), 30, 24, ORANGE, centered=True)
+    _draw_paragraph(draw, fact, (130, 1125, 950, 1310), 30, 24, accent, centered=True)
     return _save(image, output_dir / "01-cover.jpg")
 
 
@@ -268,7 +358,8 @@ def render_day(day: MenuDay, index: int, kind="lunch", output_dir=None):
     day_name = day.day.strftime("%A").lower()
     if day_name not in HEADER_BOXES:
         raise RenderError("Only Monday through Friday can be rendered.")
-    image = _open_background(day_name)
+    image = _open_background(day_name, kind)
+    primary, accent = _theme(kind)
     draw = ImageDraw.Draw(image)
 
     weekday_text = day_name.upper()
@@ -279,32 +370,37 @@ def render_day(day: MenuDay, index: int, kind="lunch", output_dir=None):
                             110, 54, _display_font, max_height=150)
     date_font = _fit_font(draw, date_text, date_box[2] - date_box[0] - 20,
                          104, 54, max_height=150)
-    _center(draw, weekday_text, weekday_box, weekday_font, GREEN)
-    _center(draw, date_text, date_box, date_font, GREEN)
+    _center(draw, weekday_text, weekday_box, weekday_font, primary)
+    _center(draw, date_text, date_box, date_font, primary)
 
     start_y = 275
     if kind == "nutrition":
         label = "BREAKFAST / NUTRITION MENU"
-        label_font = _fit_font(draw, label, 760, 28, 22)
-        _place(draw, label, 105, 240, label_font, GREEN)
-        start_y = 290
+        label_font = _fit_font(draw, label, 760, 32, 22)
+        _place(draw, label, 105, 240, label_font, primary)
+        start_y = 310
 
     max_y = 1220 if day_name == "monday" else 1285
+    if kind == "nutrition" and day_name == "monday":
+        max_y = 1170  # Leave the lower caterpillar untouched.
     if day.no_school:
         note = (day.note or "No school").strip().upper()
         if "NO SCHOOL" not in note:
             note = f"NO SCHOOL — {note}"
-        _draw_paragraph(draw, note, (105, max(start_y, 300), 805, max_y), 52, 28, ORANGE)
+        if kind == "nutrition":
+            _draw_paragraph(draw, note, (105, 475, 775, max_y), 78, 32, accent)
+        else:
+            _draw_paragraph(draw, note, (105, max(start_y, 300), 805, max_y), 52, 28, accent)
     elif not day.categories:
         # Preview may be run directly; automatic publication must validate first.
         _draw_paragraph(draw, "MENU NOT PUBLISHED YET", (105, max(start_y, 300), 805, max_y),
-                        38, 28, ORANGE)
+                        38, 28, accent)
     else:
         categories = _category_order(day.categories, kind)
         if not categories:
             raise RenderError("No displayable menu items remain after category filtering.")
-        for text, x, y, font in _menu_layout(draw, categories, 670, max_y - start_y):
-            _place(draw, text, 105 + x, start_y + y, font, ORANGE)
+        for text, x, y, font in _menu_layout(draw, categories, 670, max_y - start_y, kind):
+            _place(draw, text, 105 + x, start_y + y, font, accent)
 
     return _save(image, output_dir / f"{index:02d}-{day_name}.jpg")
 
