@@ -1,13 +1,16 @@
+"""Render the existing Canva artwork into ordered Instagram-ready carousels."""
+
 from __future__ import annotations
 
 import hashlib
+from datetime import timedelta
+from functools import lru_cache
 from pathlib import Path
-from typing import Iterable
+from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageDraw, ImageFont
 
 from .menu_parser import MenuDay, WeeklyMenu
-
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKGROUNDS = ROOT / "assets" / "backgrounds"
@@ -16,7 +19,10 @@ GENERATED = ROOT / "generated"
 
 GREEN = (39, 112, 66)
 ORANGE = (196, 96, 34)
+SIZE = (1080, 1350)
+KINDS = {"lunch", "nutrition"}
 
+# Retain the existing fact bank and stable date-based selection.
 FOOD_WASTE_FACTS = [
     "About 24% of the waste sent to U.S. landfills is food.",
     "About 60% of U.S. wasted food from homes, stores, and food service was landfilled in 2019.",
@@ -29,747 +35,298 @@ FOOD_WASTE_FACTS = [
 ]
 
 HEADER_BOXES = {
-    "monday": {
-        "weekday": (90, 65, 590, 225),
-        "date": (610, 65, 970, 225),
-    },
-    "tuesday": {
-        "weekday": (90, 65, 610, 225),
-        "date": (630, 65, 970, 225),
-    },
-    "wednesday": {
-        "weekday": (90, 65, 650, 225),
-        "date": (665, 65, 970, 225),
-    },
-    "thursday": {
-        "weekday": (90, 65, 635, 225),
-        "date": (650, 65, 970, 225),
-    },
-    "friday": {
-        "weekday": (90, 65, 500, 225),
-        "date": (520, 65, 970, 225),
-    },
+    "monday": {"weekday": (90, 65, 590, 225), "date": (610, 65, 970, 225)},
+    "tuesday": {"weekday": (90, 65, 610, 225), "date": (630, 65, 970, 225)},
+    "wednesday": {"weekday": (90, 65, 650, 225), "date": (665, 65, 970, 225)},
+    "thursday": {"weekday": (90, 65, 635, 225), "date": (650, 65, 970, 225)},
+    "friday": {"weekday": (90, 65, 500, 225), "date": (520, 65, 970, 225)},
 }
 
 
-def _font(
-    size: int,
-    bold: bool = True,
-) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = (
-        "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-        if bold
-        else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    )
+class RenderError(RuntimeError):
+    """A poster cannot be safely generated with all intended information."""
 
-    for path in candidates:
+
+@lru_cache(maxsize=128)
+def _font(size: int) -> ImageFont.FreeTypeFont:
+    for path in (
+        "DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ):
         try:
             return ImageFont.truetype(path, size)
         except OSError:
             pass
+    raise RenderError("DejaVu Sans Bold is missing; install the documented font package.")
 
-    return ImageFont.load_default()
 
-def _display_font(
-    size: int,
-) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+@lru_cache(maxsize=128)
+def _display_font(size: int) -> ImageFont.FreeTypeFont:
     try:
-        return ImageFont.truetype(
-            FONTS / "Chewy-Regular.ttf",
-            size,
-        )
+        return ImageFont.truetype(FONTS / "Chewy-Regular.ttf", size)
     except OSError:
-        return _font(size)
+        raise RenderError("Required Chewy-Regular.ttf is missing or invalid.") from None
 
-def _fit_font(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    max_width: int,
-    start: int,
-    minimum: int = 24,
-    font_loader=_font,
-) -> ImageFont.ImageFont:
-    for size in range(start, minimum - 1, -2):
+
+def _box(draw, text, font):
+    return draw.textbbox((0, 0), text, font=font)
+
+
+def _width(draw, text, font):
+    left, _, right, _ = _box(draw, text, font)
+    return right - left
+
+
+def _height(draw, text, font):
+    _, top, _, bottom = _box(draw, text, font)
+    return bottom - top
+
+
+def _fit_font(draw, text, max_width, start, minimum=24, font_loader=_font, max_height=None):
+    for size in range(start, minimum - 1, -1):
         font = font_loader(size)
-
-        bbox = draw.textbbox(
-            (0, 0),
-            text,
-            font=font,
-        )
-
-        if bbox[2] - bbox[0] <= max_width:
+        if _width(draw, text, font) <= max_width and (
+            max_height is None or _height(draw, text, font) <= max_height
+        ):
             return font
+    raise RenderError("A poster heading is too long to fit.")
 
-    return font_loader(minimum)
+
+def _place(draw, text, x, y, font, fill):
+    """Draw by the actual visible glyph top-left, rather than its baseline."""
+    left, top, _, _ = _box(draw, text, font)
+    draw.text((x - left, y - top), text, font=font, fill=fill)
 
 
-def _wrap(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.ImageFont,
-    width: int,
-) -> list[str]:
-    words = text.split()
+def _center(draw, text, box, font, fill):
+    x0, y0, x1, y1 = box
+    w, h = _width(draw, text, font), _height(draw, text, font)
+    if w > x1 - x0 or h > y1 - y0:
+        raise RenderError("Centered text exceeds its reserved box.")
+    _place(draw, text, x0 + (x1 - x0 - w) // 2, y0 + (y1 - y0 - h) // 2, font, fill)
 
-    if not words:
-        return []
 
-    lines: list[str] = []
-    line = words[0]
+def _split_word(draw, word, font, width):
+    chunks = []
+    chunk = ""
+    for ch in word:
+        if chunk and _width(draw, chunk + ch, font) > width:
+            chunks.append(chunk)
+            chunk = ""
+        chunk += ch
+        if _width(draw, chunk, font) > width:
+            raise RenderError("An individual glyph exceeds the reserved box.")
+    if chunk:
+        chunks.append(chunk)
+    return chunks
 
-    for word in words[1:]:
-        trial = f"{line} {word}"
 
-        bbox = draw.textbbox(
-            (0, 0),
-            trial,
-            font=font,
-        )
-
-        if bbox[2] - bbox[0] <= width:
+def _wrap(draw, text, font, width):
+    """Wrap lines, including unusually long unbroken words."""
+    lines = []
+    line = ""
+    for word in text.split():
+        if _width(draw, word, font) > width:
+            if line:
+                lines.append(line)
+                line = ""
+            chunks = _split_word(draw, word, font, width)
+            lines.extend(chunks[:-1])
+            line = chunks[-1]
+            continue
+        trial = f"{line} {word}" if line else word
+        if not line or _width(draw, trial, font) <= width:
             line = trial
         else:
             lines.append(line)
             line = word
-
-    lines.append(line)
-
+    if line:
+        lines.append(line)
     return lines
 
 
-def _draw_bullets(
-    draw: ImageDraw.ImageDraw,
-    items: Iterable[str],
-    x: int,
-    y: int,
-    width: int,
-    size: int,
-    line_gap: int,
-) -> int:
-    font = _font(size)
+def _line_height(draw, text, font):
+    return max(font.size + 5, _height(draw, text, font) + 3)
 
-    bullet_indent = max(
-        24,
-        size + 3,
+
+def _category_order(categories: dict[str, list[str]], kind="lunch"):
+    preferred = (
+        ["Lunch Entree", "Vegetables", "Fruit"]
+        if kind == "lunch"
+        else ["Breakfast Entree", "Nutrition Entree", "Fruit", "Vegetables", "Grains", "Milk"]
     )
-
-    line_height = size + 5
-
-    for item in items:
-        lines = _wrap(
-            draw,
-            item,
-            font,
-            width - bullet_indent,
-        )
-
-        if not lines:
-            continue
-
-        draw.text(
-            (x, y),
-            "•",
-            font=font,
-            fill=ORANGE,
-        )
-
-        for line in lines:
-            draw.text(
-                (x + bullet_indent, y),
-                line,
-                font=font,
-                fill=ORANGE,
-            )
-
-            y += line_height
-
-        y += line_gap
-
-    return y
-
-
-def _category_order(
-    categories: dict[str, list[str]],
-) -> list[tuple[str, list[str]]]:
-    preferred = [
-        "Lunch Entree",
-        "Vegetables",
-        "Fruit",
-    ]
-
-    # Categories to not show
-    hidden = {
-        "condiments",
+    visible = {
+        key: value for key, value in categories.items()
+        if key.strip().casefold() not in {"condiment", "condiments"} and value
     }
-
-    result: list[tuple[str, list[str]]] = []
-    used: set[str] = set()
-
-    for preferred_name in preferred:
-        for key, value in categories.items():
-            if key.lower() in hidden:
-                continue
-
-            if key.lower() == preferred_name.lower():
-                result.append((key, value))
-                used.add(key)
-
-    for key, value in categories.items():
-        if key.lower() in hidden:
-            continue
-
-        if key not in used:
-            result.append((key, value))
-
-    return result
+    priority = {key.casefold(): i for i, key in enumerate(preferred)}
+    return sorted(visible.items(), key=lambda pair: priority.get(pair[0].casefold(), len(priority)))
 
 
-def _measure_menu_height(
-    draw: ImageDraw.ImageDraw,
-    categories: list[tuple[str, list[str]]],
-    width: int,
-    item_size: int,
-    heading_size: int,
-    line_gap: int,
-    category_gap: int,
-) -> int:
-    total = 0
+def _menu_layout(draw, categories, width, available_height):
+    """Measure and fit exactly the same text that will be drawn.
 
-    item_font = _font(item_size)
-
-    bullet_indent = max(
-        24,
-        item_size + 3,
-    )
-
-    line_height = item_size + 3
-
-    for _, items in categories:
-        total += heading_size + 12
-
-        for item in items:
-            lines = _wrap(
-                draw,
-                item,
-                item_font,
-                width - bullet_indent,
-            )
-
-            total += (
-                max(1, len(lines))
-                * line_height
-                + line_gap
-            )
-
-        total += category_gap
-
-    return total
-
-
-def _menu_style(
-    draw: ImageDraw.ImageDraw,
-    categories: list[tuple[str, list[str]]],
-    width: int,
-    available_height: int,
-) -> tuple[int, int, int, int]:
+    Layout entries are (text, x-offset, y-offset, font).  The full original
+    text is retained; if it cannot fit, stop rather than crop or omit food.
+    """
     for item_size in range(27, 17, -1):
-        heading_size = item_size + 10
-
-        line_gap = max(
-            3,
-            item_size // 4,
-        )
-
-        category_gap = max(
-            8,
-            item_size // 2,
-        )
-
-        height = _measure_menu_height(
-            draw,
-            categories,
-            width,
-            item_size,
-            heading_size,
-            line_gap,
-            category_gap,
-        )
-
-        if height <= available_height:
-            return (
-                item_size,
-                heading_size,
-                line_gap,
-                category_gap,
-            )
-
-    return 18, 26, 2, 5
-
-
-def _center_text_in_box(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    box: tuple[int, int, int, int],
-    font: ImageFont.ImageFont,
-    y_offset: int = -8,
-) -> tuple[int, int]:
-    bbox = draw.textbbox(
-        (0, 0),
-        text,
-        font=font,
-    )
-
-    text_width = bbox[2] - bbox[0]
-    text_height = bbox[3] - bbox[1]
-
-    box_width = box[2] - box[0]
-    box_height = box[3] - box[1]
-
-    x = (
-        box[0]
-        + (box_width - text_width) // 2
-    )
-
-    y = (
-        box[1]
-        + (box_height - text_height) // 2
-        + y_offset
-    )
-
-    return x, y
-
-
-def _weekly_food_fact(
-    menu: WeeklyMenu,
-) -> str:
-    """
-    Pick one stable fact for each week.
-
-    Rerunning the same week gives the same fact,
-    but different weeks rotate through the list.
-    """
-    week_key = menu.monday.isoformat()
-
-    digest = hashlib.sha256(
-        week_key.encode("utf-8")
-    ).digest()
-
-    index = int.from_bytes(
-        digest[:4],
-        "big",
-    ) % len(FOOD_WASTE_FACTS)
-
-    return FOOD_WASTE_FACTS[index]
-
-
-def render_cover(
-    menu: WeeklyMenu,
-) -> Path:
-    img = Image.open(
-        BACKGROUNDS / "cover.png"
-    ).convert("RGB")
-
-    draw = ImageDraw.Draw(img)
-
-    friday = menu.days[-1].day
-
-    date_label = (
-        f"{menu.monday:%m/%d} - "
-        f"{friday:%m/%d}"
-    )
-
-    title = "GAWHS MENU"
-
-    title_font = _fit_font(
-        draw,
-        title,
-        max_width=850,
-        start=120,
-        minimum=80,
-        font_loader=_display_font,
-    )
-
-    title_bbox = draw.textbbox(
-        (0, 0),
-        title,
-        font=title_font,
-    )
-
-    title_width = (
-        title_bbox[2]
-        - title_bbox[0]
-    )
-
-    title_x = (
-        img.width
-        - title_width
-    ) // 2
-
-    draw.text(
-        (title_x, 145),
-        title,
-        font=title_font,
-        fill=GREEN,
-    )
-
-    date_font = _fit_font(
-        draw,
-        date_label,
-        max_width=600,
-        start=66,
-        minimum=42,
-    )
-
-    date_bbox = draw.textbbox(
-        (0, 0),
-        date_label,
-        font=date_font,
-    )
-
-    date_width = (
-        date_bbox[2]
-        - date_bbox[0]
-    )
-
-    date_x = (
-        img.width
-        - date_width
-    ) // 2
-
-    draw.text(
-        (date_x, 300),
-        date_label,
-        font=date_font,
-        fill=GREEN,
-    )
-
-    did_you_know = "DID YOU KNOW?"
-
-    heading_font = _fit_font(
-        draw,
-        did_you_know,
-        max_width=500,
-        start=48,
-        minimum=34,
-    )
-
-    heading_bbox = draw.textbbox(
-        (0, 0),
-        did_you_know,
-        font=heading_font,
-    )
-
-    heading_width = (
-        heading_bbox[2]
-        - heading_bbox[0]
-    )
-
-    heading_x = (
-        img.width
-        - heading_width
-    ) // 2
-
-    draw.text(
-        (heading_x, 1060),
-        did_you_know,
-        font=heading_font,
-        fill=ORANGE,
-    )
-
-    fact = _weekly_food_fact(menu)
-
-    fact_font = _fit_font(
-        draw,
-        fact,
-        max_width=820,
-        start=34,
-        minimum=24,
-    )
-
-    lines = _wrap(
-        draw,
-        fact,
-        fact_font,
-        820,
-    )
-
-    line_height = 39
-    fact_y = 1125
-
-    for line in lines:
-        bbox = draw.textbbox(
-            (0, 0),
-            line,
-            font=fact_font,
-        )
-
-        line_width = (
-            bbox[2]
-            - bbox[0]
-        )
-
-        x = (
-            img.width
-            - line_width
-        ) // 2
-
-        draw.text(
-            (x, fact_y),
-            line,
-            font=fact_font,
-            fill=ORANGE,
-        )
-
-        fact_y += line_height
-
-    path = (
-        GENERATED
-        / "01-cover.jpg"
-    )
-
-    img.save(
-        path,
-        "JPEG",
-        quality=94,
-    )
-
-    return path
-
-
-def render_day(
-    day: MenuDay,
-    index: int,
-) -> Path:
-    day_name = (
-        day.day
-        .strftime("%A")
-        .lower()
-    )
-
-    img = Image.open(
-        BACKGROUNDS
-        / f"{day_name}.png"
-    ).convert("RGB")
-
-    draw = ImageDraw.Draw(img)
-
-    weekday_text = (
-        day.day
-        .strftime("%A")
-        .upper()
-    )
-
-    date_text = (
-        f"{day.day:%m/%d}"
-    )
-
-    weekday_box = (
-        HEADER_BOXES[
-            day_name
-        ]["weekday"]
-    )
-
-    date_box = (
-        HEADER_BOXES[
-            day_name
-        ]["date"]
-    )
-
-    weekday_width = (
-        weekday_box[2]
-        - weekday_box[0]
-    )
-
-    date_width = (
-        date_box[2]
-        - date_box[0]
-    )
-
-    weekday_font = _fit_font(
-        draw,
-        weekday_text,
-        max_width=weekday_width - 20,
-        start=110,
-        minimum=54,
-        font_loader=_display_font,
-    )
-
-    date_font = _fit_font(
-        draw,
-        date_text,
-        max_width=date_width - 20,
-        start=104,
-        minimum=54,
-    )
-
-    (
-        weekday_x,
-        weekday_y,
-    ) = _center_text_in_box(
-        draw,
-        weekday_text,
-        weekday_box,
-        weekday_font,
-    )
-
-    (
-        date_x,
-        date_y,
-    ) = _center_text_in_box(
-        draw,
-        date_text,
-        date_box,
-        date_font,
-    )
-
-    draw.text(
-        (
-            weekday_x,
-            weekday_y,
-        ),
-        weekday_text,
-        font=weekday_font,
-        fill=GREEN,
-    )
-
-    draw.text(
-        (
-            date_x,
-            date_y,
-        ),
-        date_text,
-        font=date_font,
-        fill=GREEN,
-    )
-
-    if day.no_school:
-        note = (
-            day.note
-            or "No school"
-        ).upper()
-
-        font = _fit_font(
-            draw,
-            note,
-            max_width=700,
-            start=52,
-            minimum=34,
-        )
-
-        draw.text(
-            (105, 300),
-            note,
-            font=font,
-            fill=ORANGE,
-        )
-
-    elif not day.categories:
-        draw.text(
-            (105, 300),
-            "MENU NOT PUBLISHED YET",
-            font=_font(38),
-            fill=ORANGE,
-        )
-
-    else:
-        categories = _category_order(
-            day.categories
-        )
-
-        start_y = 275
-
-        if day_name == "monday":
-            max_y = 1220
-        else:
-            max_y = 1285
-
-        content_width = 650
-
-        (
-            item_size,
-            heading_size,
-            line_gap,
-            category_gap,
-        ) = _menu_style(
-            draw,
-            categories,
-            content_width,
-            max_y - start_y,
-        )
-
-        y = start_y
-
+        heading = _font(item_size + 10)
+        font = _font(item_size)
+        indent = max(24, item_size + 3)
+        line_gap = max(2, item_size // 4)
+        category_gap = max(5, item_size // 2)
+        rows = []
+        y = 0
         for category, items in categories:
-            draw.text(
-                (105, y),
-                category.upper(),
-                font=_font(
-                    heading_size
-                ),
-                fill=ORANGE,
-            )
-
-            y += (
-                heading_size
-                + 12
-            )
-
-            y = _draw_bullets(
-                draw,
-                items,
-                x=125,
-                y=y,
-                width=content_width,
-                size=item_size,
-                line_gap=line_gap,
-            )
-
+            for line in _wrap(draw, category.upper(), heading, width):
+                rows.append((line, 0, y, heading))
+                y += _line_height(draw, line, heading)
+            y += 7
+            for item in items:
+                lines = _wrap(draw, item, font, width - indent - 20)
+                if not lines:
+                    raise RenderError("An empty menu item cannot be displayed.")
+                for index, line in enumerate(lines):
+                    if index == 0:
+                        rows.append(("•", 20, y, font))
+                    rows.append((line, 20 + indent, y, font))
+                    y += _line_height(draw, line, font)
+                y += line_gap
             y += category_gap
+        if y <= available_height:
+            return rows
+    raise RenderError("A day's menu exceeds the poster's readable area; no items were dropped.")
 
-    path = (
-        GENERATED
-        / (
-            f"{index:02d}-"
-            f"{day_name}.jpg"
-        )
-    )
 
-    img.save(
-        path,
-        "JPEG",
-        quality=94,
-    )
+def _weekly_food_fact(menu: WeeklyMenu):
+    digest = hashlib.sha256(menu.monday.isoformat().encode("utf-8")).digest()
+    return FOOD_WASTE_FACTS[int.from_bytes(digest[:4], "big") % len(FOOD_WASTE_FACTS)]
 
+
+def _open_background(name: str):
+    try:
+        with Image.open(BACKGROUNDS / f"{name}.png") as source:
+            image = source.convert("RGB")
+    except (OSError, ValueError):
+        raise RenderError(f"Required {name} background is missing or invalid.") from None
+    if image.size != SIZE:
+        raise RenderError(f"Expected a 1080 x 1350 {name} background.")
+    return image
+
+
+def _save(image, path: Path):
+    image.save(path, "JPEG", quality=94)
     return path
 
 
-def render_week(
-    menu: WeeklyMenu,
-) -> list[Path]:
-    GENERATED.mkdir(
-        exist_ok=True
-    )
+def _draw_paragraph(draw, text, box, start, minimum, fill, centered=False):
+    x0, y0, x1, y1 = box
+    for size in range(start, minimum - 1, -1):
+        font = _font(size)
+        lines = _wrap(draw, text, font, x1 - x0)
+        heights = [_line_height(draw, line, font) for line in lines]
+        if sum(heights) <= y1 - y0:
+            y = y0
+            for line, height in zip(lines, heights):
+                x = x0 + ((x1 - x0 - _width(draw, line, font)) // 2 if centered else 0)
+                _place(draw, line, x, y, font, fill)
+                y += height
+            return
+    raise RenderError("A paragraph exceeds the poster's readable area.")
 
-    for old in GENERATED.glob(
-        "*.jpg"
-    ):
-        old.unlink()
 
-    paths = [
-        render_cover(menu)
-    ]
+def render_cover(menu: WeeklyMenu, kind="lunch", output_dir=None):
+    if kind not in KINDS:
+        raise RenderError("Unknown menu kind.")
+    output_dir = Path(output_dir) if output_dir is not None else GENERATED / kind / menu.monday.isoformat()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    image = _open_background("cover")
+    draw = ImageDraw.Draw(image)
 
-    for i, day in enumerate(
-        menu.days,
-        start=2,
-    ):
-        paths.append(
-            render_day(
-                day,
-                i,
-            )
-        )
+    # Keep the approved lunch title and asset; distinguish the new carousel.
+    title = "GAWHS MENU" if kind == "lunch" else "BREAKFAST / NUTRITION"
+    date_label = f"{menu.monday:%m/%d} - {menu.days[-1].day:%m/%d}"
+    title_font = _fit_font(draw, title, 850, 120, 54, _display_font, max_height=145)
+    _center(draw, title, (115, 130, 965, 285), title_font, GREEN)
+    date_font = _fit_font(draw, date_label, 600, 66, 42)
+    _center(draw, date_label, (240, 295, 840, 375), date_font, GREEN)
 
-    return paths
+    heading = "DID YOU KNOW?"
+    heading_font = _fit_font(draw, heading, 500, 48, 34)
+    _center(draw, heading, (290, 1050, 790, 1120), heading_font, ORANGE)
+    fact = _weekly_food_fact(menu)
+    # The old cover used a compact fact. Keep it inside the same lower panel.
+    _draw_paragraph(draw, fact, (130, 1125, 950, 1310), 30, 24, ORANGE, centered=True)
+    return _save(image, output_dir / "01-cover.jpg")
+
+
+def render_day(day: MenuDay, index: int, kind="lunch", output_dir=None):
+    if kind not in KINDS:
+        raise RenderError("Unknown menu kind.")
+    output_dir = Path(output_dir) if output_dir is not None else GENERATED / kind / (day.day - timedelta(days=day.day.weekday())).isoformat()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    day_name = day.day.strftime("%A").lower()
+    if day_name not in HEADER_BOXES:
+        raise RenderError("Only Monday through Friday can be rendered.")
+    image = _open_background(day_name)
+    draw = ImageDraw.Draw(image)
+
+    weekday_text = day_name.upper()
+    date_text = f"{day.day:%m/%d}"
+    boxes = HEADER_BOXES[day_name]
+    weekday_box, date_box = boxes["weekday"], boxes["date"]
+    weekday_font = _fit_font(draw, weekday_text, weekday_box[2] - weekday_box[0] - 20,
+                            110, 54, _display_font, max_height=150)
+    date_font = _fit_font(draw, date_text, date_box[2] - date_box[0] - 20,
+                         104, 54, max_height=150)
+    _center(draw, weekday_text, weekday_box, weekday_font, GREEN)
+    _center(draw, date_text, date_box, date_font, GREEN)
+
+    start_y = 275
+    if kind == "nutrition":
+        label = "BREAKFAST / NUTRITION MENU"
+        label_font = _fit_font(draw, label, 760, 28, 22)
+        _place(draw, label, 105, 240, label_font, GREEN)
+        start_y = 290
+
+    max_y = 1220 if day_name == "monday" else 1285
+    if day.no_school:
+        note = (day.note or "No school").strip().upper()
+        if "NO SCHOOL" not in note:
+            note = f"NO SCHOOL — {note}"
+        _draw_paragraph(draw, note, (105, max(start_y, 300), 805, max_y), 52, 28, ORANGE)
+    elif not day.categories:
+        # Preview may be run directly; automatic publication must validate first.
+        _draw_paragraph(draw, "MENU NOT PUBLISHED YET", (105, max(start_y, 300), 805, max_y),
+                        38, 28, ORANGE)
+    else:
+        categories = _category_order(day.categories, kind)
+        if not categories:
+            raise RenderError("No displayable menu items remain after category filtering.")
+        for text, x, y, font in _menu_layout(draw, categories, 670, max_y - start_y):
+            _place(draw, text, 105 + x, start_y + y, font, ORANGE)
+
+    return _save(image, output_dir / f"{index:02d}-{day_name}.jpg")
+
+
+def render_week(menu: WeeklyMenu, kind="lunch", output_dir=None) -> list[Path]:
+    """Render exactly six slides in cover, Mon–Fri order to an isolated folder."""
+    if kind not in KINDS:
+        raise RenderError("Unknown menu kind.")
+    if menu.monday.weekday() != 0 or [day.day for day in menu.days] != [
+        menu.monday + timedelta(days=i) for i in range(5)
+    ]:
+        raise RenderError("Expected exactly five ordered weekdays starting on Monday.")
+    output_dir = Path(output_dir) if output_dir is not None else GENERATED / kind / menu.monday.isoformat()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    # Do not expose a half-rendered carousel if any slide fails.
+    with TemporaryDirectory(prefix=".render-", dir=output_dir) as temporary:
+        work = Path(temporary)
+        paths = [render_cover(menu, kind, work)]
+        paths.extend(render_day(day, i, kind, work) for i, day in enumerate(menu.days, 2))
+        final = []
+        for path in paths:
+            target = output_dir / path.name
+            path.replace(target)
+            final.append(target)
+    return final

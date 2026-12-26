@@ -1,324 +1,160 @@
-# Weekly Menu Bot
+# Weekly Menu Bot v2.0
 
-Weekly Menu Bot is a project I made to automatically get my school's weekly lunch menu, organize the menu data, and turn it into Instagram graphics that can be posted for students.
+An automated Python system that retrieves my school's weekly lunch and breakfast/nutrition menus from Health-e Pro, organizes the data, and turns it into Instagram-ready JPGs. I originally made this as part of my community service group's project to reduce food waste on campus. By having the menu available before lunch, students can decide which line to go into instead of getting food they don't want and throwing it away.
 
-I originally started working on this because of my community service group's project on reducing food waste at school. One of the problems we noticed was that students don't always know what food is being served before getting lunch. The district does have an online menu, but it isn't something that everyone checks regularly.
+## What changed in v2
 
-Our original solution was making an Instagram page and manually creating the menu posts each week. This worked, but it also meant that someone had to check the menu, copy everything over, change all the dates, and make the graphics every week. I realized that most of this process could probably be automated, which is what eventually became this project.
+- Two independently validated menus, with separate six-image carousels: cover, Monday, Tuesday, Wednesday, Thursday, Friday.
+- The original Canva lunch graphics and Chewy font are preserved. Nutrition uses the same art, with a distinct Breakfast / Nutrition heading. Condiments are excluded and the cover has a rotating, week-stable food-waste fact.
+- A Sunday evening publishing schedule, a second Sunday attempt, and a Monday morning retry (Los Angeles time, including daylight saving time).
+- A missing or incomplete menu is not treated as a holiday. Only explicitly confirmed closure days are labeled no school. A fully closed week does not post.
+- Conservative configurable summer blackout, duplicate-post journal, verified public JPG URLs, and Meta container readiness polling.
+- Daily token checks, advance renewal warnings, a GitHub issue alert, and an optional interactive supported long-lived token refresh.
 
-## What It Does
-
-The basic process is:
-
-```text
-Health-e Pro
-     ↓
-Retrieve menu data
-     ↓
-Parse and organize the menu
-     ↓
-Generate Instagram graphics
-     ↓
-GitHub Actions
-     ↓
-Instagram carousel
-```
-
-For each school week, the program creates six images:
-
-1. Weekly cover
-2. Monday
-3. Tuesday
-4. Wednesday
-5. Thursday
-6. Friday
-
-The cover also includes a food waste fact, while each weekday image shows the food being served that day.
-
-The backgrounds were originally designed in Canva. Python then adds the changing information such as dates, weekdays, categories, and food items.
-
-## How the Menu Data Works
-
-My school uses Health-e Pro for its online lunch menu.
-
-Instead of manually copying the information from the website, the program retrieves the menu data directly and then processes it in Python.
-
-The parser organizes items into categories such as:
-
-- Lunch Entree
-- Vegetables
-- Fruit
-- Grains
-- Desserts
-- Milk
-- Miscellaneous
-
-Condiments can also exist in the original menu data, but I chose not to display them on the Instagram graphics because they aren't really useful for students trying to see what the main lunch options are.
-
-The parser can also detect days where there is no school.
-
-## Graphic Generation
-
-The graphics are generated using Pillow.
-
-Each background is 1080 × 1350, which gives the posts a vertical Instagram format. The backgrounds contain the artwork and decorations, while Python draws the actual menu information on top.
-
-One of the harder parts of this project was that every day's menu is a different length. Some days might have only a few items while another day can have a lot more.
-
-Because of this, the renderer can't just use the exact same text size and spacing every time. It measures the content and adjusts things such as:
-
-- Text size
-- Line wrapping
-- Category spacing
-- Menu item spacing
-- Available vertical space
-
-This lets the same set of backgrounds work for different weeks without me having to manually reposition everything.
-
-The green title and weekday text uses the Chewy font, while the rest of the text uses a simpler font so longer menu items are still easy to read.
-
-## Food Waste Facts
-
-The cover includes a food waste fact each week.
-
-The fact is selected based on the Monday date of that week. This means different weeks can get different facts, but generating the same week again will give the same fact instead of randomly changing it every time.
-
-I did this mainly so previews and tests stay consistent.
-
-## Instagram Publishing
-
-The project can publish the six generated images as one Instagram carousel using Meta's Instagram API.
-
-The order is always:
+## How it works
 
 ```text
-Cover
-Monday
-Tuesday
-Wednesday
-Thursday
-Friday
+Health-e Pro -> validate each menu -> render 6 JPGs -> preview artifact
+                                                    |
+                               enabled + valid + not already posted
+                                                    |
+                                   push immutable JPGs to GitHub
+                                                    |
+                                  prepare Instagram carousel
+                                                    |
+                                 push pending publication state
+                                                    |
+                                 publish once -> mark posted
 ```
 
-The generated files are also numbered to keep this order:
+The menu source is read-only. IDs are supplied as secrets rather than embedded in Python or the documentation. Both posts use the same professional Instagram account by default.
 
-```text
-01-cover.jpg
-02-monday.jpg
-03-tuesday.jpg
-04-wednesday.jpg
-05-thursday.jpg
-06-friday.jpg
-```
+## Quick setup (existing repo)
 
-Instagram credentials are not stored in the code or uploaded to the public repository. They are stored using GitHub Actions secrets.
+1. Open your repository in GitHub Codespaces. Download and unzip the v2 ZIP, then copy its **contents (including hidden files)** into the repository root, replacing existing files with the same paths. You do not need to delete the repo or re-upload the art separately. The old workflow must be replaced, not kept alongside this one. See `SETUP.md` for commands.
+2. Settings → Secrets and variables → Actions → **Secrets**. Keep the existing secrets and add the new nutrition menu ID:
 
-The Instagram secrets used by the workflow are:
+   | Secret name | Purpose |
+   |---|---|
+   | `HEP_ORG_ID` | Health-e Pro organization |
+   | `HEP_SITE_ID` | Health-e Pro site |
+   | `HEP_MENU_ID` | Lunch menu ID |
+   | `HEP_SNACK_MENU_ID` | Breakfast/nutrition menu ID |
+   | `INSTAGRAM_ACCESS_TOKEN` | Instagram Login access token |
+   | `INSTAGRAM_USER_ID` | Instagram professional account ID |
 
-```text
-INSTAGRAM_ACCESS_TOKEN
-INSTAGRAM_USER_ID
-```
+3. In **Variables**, add the settings below. Start with `AUTOPUBLISH=false`. The nutrition menu provided for this project is officially labeled **HS Breakfast** upstream; the site has no independent Nutrition/Snack entry. Preview it first and check that it really serves your nutrition break. If yes, set `ALLOW_BREAKFAST_AS_NUTRITION=true`. If not, set `ENABLE_NUTRITION=false` until you have the correct ID. The bot will not silently relabel an unconfirmed breakfast menu as nutrition.
+4. Enable GitHub Actions and ensure the workflow can write contents on the default branch. Enable Issues for token alerts if desired. In GitHub notification settings enable Actions email or web notifications for failed runs.
+5. Actions → **Weekly Menu Bot v2** → Run workflow. Leave **Publish** unchecked. Use a Monday with published menus to review both carousel previews (download the artifact). Actions → **Instagram Token Health** → Run workflow to verify the same account and publishing access.
+6. Only once the previews and token check are correct, set `AUTOPUBLISH=true`. On a Sunday or Monday you can manually test **Publish** checked for the current week; otherwise wait for the schedule. Scheduled runs now publish without manual approval. To pause scheduled live posting, set `AUTOPUBLISH=false`.
 
-The Health-e Pro configuration values are also stored as GitHub secrets:
+### Repository variables
 
-```text
-HEP_ORG_ID
-HEP_SITE_ID
-HEP_MENU_ID
-```
+| Variable | Default | Purpose |
+|---|---|---|
+| `AUTOPUBLISH` | false | Opt in to scheduled live posting |
+| `ENABLE_NUTRITION` | true | Enable nutrition generation |
+| `ALLOW_BREAKFAST_AS_NUTRITION` | false | Confirm breakfast feed is the one served during nutrition |
+| `INSTAGRAM_TOKEN_EXPIRES_AT` | blank | Actual recorded expiration, ISO date or timezone-aware timestamp; required for advance warnings |
+| `INSTAGRAM_API_VERSION` | v23.0 | Existing Meta API version; change only after checking compatibility |
+| `SUMMER_START` | 06-15 | Recurring inclusive summer blackout start (MM-DD) |
+| `SUMMER_END` | 08-09 | Recurring inclusive summer blackout end (MM-DD) |
+| `DISABLE_SUMMER_BLACKOUT` | false | Disable recurring summer protection only if appropriate |
 
-This allows the workflow to use the values without putting them directly inside the public source code.
+These summer dates are conservative defaults, **not a verified school calendar**. Update each year as needed. Any overlap with a weekday blocks live publishing for that week. Previewing is still possible. No separate school calendar is assumed.
 
-## GitHub Actions
+## Schedule and validation
 
-I use GitHub Actions so the program can run without needing my computer to stay on.
+All times are local to Los Angeles:
 
-The workflow runs the main parts of the project:
-
-```text
-Run tests
-    ↓
-Retrieve menu
-    ↓
-Generate graphics
-    ↓
-Upload preview
-    ↓
-Commit public image files when publishing
-    ↓
-Publish Instagram carousel
-```
-
-I can also manually run the workflow without publishing anything. This lets me download the generated images and check that everything looks right before making an Instagram post.
-
-Currently, scheduled runs are kept in preview mode while manual workflow runs can be used for publishing.
-
-## Project Structure
-
-```text
-weekly-menu-bot/
-│
-├── .github/
-│   └── workflows/
-│       └── weekly-menu.yml
-│
-├── assets/
-│   ├── backgrounds/
-│   │   ├── cover.png
-│   │   ├── monday.png
-│   │   ├── tuesday.png
-│   │   ├── wednesday.png
-│   │   ├── thursday.png
-│   │   └── friday.png
-│   │
-│   ├── fonts/
-│   │   ├── Chewy-Regular.ttf
-│   │   └── LICENSE.txt
-│   │
-│   └── source/
-│       ├── cover.png
-│       ├── monday.png
-│       ├── tuesday.png
-│       ├── wednesday.png
-│       ├── thursday.png
-│       └── friday.png
-│
-├── generated/
-│   ├── .gitkeep
-│   ├── 01-cover.jpg
-│   ├── 02-monday.jpg
-│   ├── 03-tuesday.jpg
-│   ├── 04-wednesday.jpg
-│   ├── 05-thursday.jpg
-│   ├── 06-friday.jpg
-│   └── menu.json
-│
-├── src/
-│   ├── __init__.py
-│   ├── healthepro.py
-│   ├── instagram.py
-│   ├── main.py
-│   ├── menu_parser.py
-│   └── renderer.py
-│
-├── tests/
-│   ├── __init__.py
-│   └── test_menu_parser.py
-│
-├── .env.example
-├── .gitignore
-├── requirements.txt
-└── README.md
-```
-
-## Main Files
-
-### `src/healthepro.py`
-
-Handles requests to Health-e Pro and retrieves the menu information needed by the program.
-
-### `src/menu_parser.py`
-
-Takes the Health-e Pro data and converts it into a simpler structure organized by date and menu category.
-
-It also handles things such as recipe names, duplicate items, and no-school days.
-
-### `src/renderer.py`
-
-Takes the parsed menu and creates the actual JPG graphics using the background templates and Pillow.
-
-This is also where text wrapping, font sizing, positioning, colors, and the weekly food waste fact are handled.
-
-### `src/instagram.py`
-
-Handles communication with Instagram's API.
-
-It creates each carousel item, creates the carousel container, and then publishes the finished carousel.
-
-### `src/main.py`
-
-Connects the different parts of the project together and controls the overall process.
-
-## Running the Project
-
-First install the dependencies:
-
-```bash
-pip install -r requirements.txt pytest
-```
-
-Run the tests with:
-
-```bash
-pytest -q
-```
-
-A specific Monday can be used to generate a week:
-
-```bash
-WEEK_START=YYYY-MM-DD DRY_RUN=true python -m src.main
-```
-
-`WEEK_START` should be a Monday.
-
-The generated images and parsed menu information are placed in:
-
-```text
-generated/
-```
-
-## Testing Through GitHub Actions
-
-To generate a preview without posting it:
-
-1. Go to the **Actions** tab.
-2. Select **Weekly Lunch Menu**.
-3. Click **Run workflow**.
-4. Enter a Monday if a specific week is needed, or leave it blank.
-5. Leave **Publish to Instagram** disabled.
-6. Run the workflow.
-7. Download the `weekly-menu-preview` artifact.
-
-This is the main way I check the graphics before actually publishing them.
-
-## Technology Used
-
-| Technology | What I Used It For |
+| When | What happens |
 |---|---|
-| Python | Main automation |
-| Pillow | Creating the menu graphics |
-| Requests | API and menu requests |
-| GitHub Actions | Running the automation remotely |
-| Pytest | Testing the menu parser |
-| Instagram API | Publishing the carousel |
-| Canva | Designing the original graphics |
+| Sunday 6:10 PM | Generate and, if enabled, publish next week's carousels |
+| Sunday 9:10 PM | Retry failed or newly published menus |
+| Monday 6:10 AM | Final scheduled retry for the same week |
+| Every day 9:17 AM | Check token validity, account match, publishing scope and recorded expiry |
 
-## Why I Built It
+Each menu is checked independently. The source menu must belong to the configured site, match its requested meal type, cover all target months, and have valid data or an explicit closure for each weekday. One valid menu can publish even if the other is unavailable. Both menus use one account. Missing, unpublished, malformed, side-only or partially populated weeks are withheld and reported as failures so they can retry. A fully confirmed closed week is a normal skip. A week spanning months waits until both months are published.
 
-The main reason I built this wasn't just to automate an Instagram post.
+GitHub schedules are best effort. Delays and skipped runs are possible, and a public repository may have scheduled workflows disabled after 60 days of inactivity. Check Actions when school resumes after a long break. The default branch is checked out fresh at every run. Live posting is restricted to the current target week on Sunday or Monday; manual preview can select any Monday.
 
-My community service group was working on ways to reduce food waste at school. We first focused on making the weekly menu easier for students to find, but maintaining the Instagram page manually also took time away from some of our larger ideas, including composting food waste and creating a garden.
+## Instagram credentials and token renewal
 
-Since I already knew Python, I wanted to see if I could automate the repetitive part instead.
+Use the Instagram API with **Instagram Login**, with a professional account and the permissions `instagram_business_basic` and `instagram_business_content_publish`. Use the account ID and token from the existing Meta app. No Instagram password, Facebook login password or username needs to be stored in this project.
 
-I spent time figuring out how the school's menu website stored its information, how to turn that information into something Python could use, and eventually how to automatically generate the graphics. After that, I expanded it so GitHub Actions could run the project and Instagram could receive the finished carousel.
+- Open [Meta for Developers](https://developers.facebook.com/apps/) and select your existing app. Go to the Instagram API setup / API setup with Instagram Login area and generate or renew the access token for the same authorized account. Confirm the account ID and permissions.
+- Replace `INSTAGRAM_ACCESS_TOKEN` in GitHub Actions Secrets. Record the real expiry in the `INSTAGRAM_TOKEN_EXPIRES_AT` variable rather than assuming a date.
+- Run **Instagram Token Health** manually. It checks the API even if the expiry variable is stale. Meta OAuth code 190 is recognized as an expired/revoked/invalid token, and authentication/permission problems produce sanitized errors.
+- At 14 days or less (and again at 7 days or less), the health workflow deliberately reports a warning/failure. It also alerts when expiry is unknown or invalid. This does not prevent publishing while the token still validates. The daily workflow creates one generic open issue; after recovery it closes that issue. GitHub Actions failure notifications must be enabled in your account preferences.
+- Optional refresh: Meta supports refreshing an unexpired long-lived Instagram Login token after it is at least 24 hours old. From an authenticated interactive local or Codespaces terminal, install requirements, sign in to GitHub CLI, then run:
 
-What started as a pretty simple idea of posting the lunch menu ended up combining coding, APIs, graphic design, automation, and our food waste project.
+  ```bash
+  python -m src.token_health --refresh --repo OWNER/REPO
+  ```
 
-## Possible Improvements
+  The command asks you to confirm the target repo and enter hidden credentials, checks the current account, refreshes through the official endpoint, verifies the renewed token and updates the GitHub secret through stdin plus the expiry variable. This is not an unattended Actions refresh: the built-in Actions token lacks repository secret-write authority and giving a public bot a powerful PAT just to rotate credentials would increase risk. Expired/revoked tokens must be reauthorized in Meta. This interactive refresh path has offline tests, but must be verified with real credentials by the account owner.
 
-There are still some things I could improve later, including:
+## Duplicate protection and recovery
 
-- Fully automated scheduled Instagram posting
-- More tests for unusual or missing menu data
-- Better detection of problems in generated graphics
-- More food waste facts and sources
-- Notifications when an automated run fails
-- Support for other menu designs or schools
+`state/lunch/YYYY-MM-DD.json` and `state/nutrition/YYYY-MM-DD.json` are durable, separate publication records. They are pushed to the default branch before the one Instagram publish call. GitHub concurrency serializes runs. A completed record skips later retries, and a pending record blocks new posts until Meta confirms that its exact container is already published. The bot does not blindly repeat an ambiguous request.
 
-## Font
+If a run says a previous publication is unresolved:
 
-This project uses the Chewy typeface from Google Fonts.
+1. Look at the target account in Instagram for that exact menu and week.
+2. If the post exists, leave the journal intact and retry the workflow; if Meta no longer exposes the container but you confirmed the post, change the record to `"status": "posted"` and remove only the `container_id` field.
+3. If the post definitely does not exist and Meta confirms the pending container failed/expired, remove that record in a commit and retry **only** after verifying it cannot appear later.
+4. If you cannot establish what happened, leave it pending. Doing nothing is safer than creating a duplicate.
 
-Chewy is distributed under the Apache License 2.0. See `assets/fonts/LICENSE.txt` for the full license text.
+This protects v2 workflow posts, not manually created Instagram posts or v1 history. If you already posted a particular menu/week manually, seed the matching record with `{"kind":"lunch","week":"YYYY-MM-DD","status":"posted"}` (or nutrition) before enabling live posting for it. Never delete posted records or run a different publishing script in parallel. A branch write error blocks the live publish call; branch protection may require permitting the Actions bot to write or adapting the journal storage.
+
+## Local preview and testing
+
+Use Python 3.12 and DejaVu Sans Bold (on Ubuntu/Debian: `sudo apt-get install fonts-dejavu-core`). In a local terminal, provide the Health-e Pro secret values as environment variables or source a **private** local `.env` file. The example file contains no actual credentials. Do not publish from your terminal.
+
+```bash
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+DRY_RUN=true WEEK_START=2026-11-09 MENU_KIND=both python -m src.main
+```
+
+Artifacts are under `previews/lunch/` and `previews/nutrition/`. Generated source images go under `generated/v2/<menu>/<Monday>/`. Successful publishing writes only the six public JPGs and journal records to GitHub; the menu JSON is a local file or Actions artifact (artifacts may be accessible to signed-in users on a public repository). Do not put confidential information into graphics, captions or menu data.
+
+## Project structure
+
+```text
+.github/workflows/
+  weekly-menu.yml        # Scheduled generation, preview and publishing
+  token-health.yml       # Daily token checks and one alert issue
+assets/
+  backgrounds/          # Original blank Canva slide backgrounds
+  fonts/                # Chewy-Regular.ttf and its original LICENSE.txt
+  source/               # Original Canva graphics
+src/
+  healthepro.py          # Verified Health-e Pro API retrieval
+  menu_parser.py         # Parsing and independent validation
+  renderer.py            # Instagram carousel renderer
+  instagram.py           # Instagram Login API client
+  token_health.py        # Token health / interactive renewal
+  state.py               # Durable journal and public image hosting
+  main.py                # Local-time orchestration
+state/                   # Per-menu/week publication journal (created on demand)
+tests/                   # Offline parser, renderer, token and journal tests
+generated/               # Generated images and menu data
+previews/                # Downloadable preview outputs
+```
+
+## Font and artwork
+
+The original Canva backgrounds are unchanged. Chewy is included with its original Apache 2.0 license at [assets/fonts/LICENSE.txt](assets/fonts/LICENSE.txt). DejaVu Sans is used as a system font/fallback. No separate Canva font files are included.
+
+## Costs, privacy and limitations
+
+The bot needs no Buffer, paid hosting service or Canva API subscription. GitHub-hosted standard Actions runners are generally free for public repositories, subject to GitHub limits. Meta's API account/app access and permissions remain subject to Meta requirements.
+
+The Instagram token, school IDs and account ID should remain in Actions Secrets. The repository itself is public so Meta can download JPGs from immutable raw GitHub URLs. The original artwork identifies the school and earlier commits may contain IDs; replacing the current files does not erase Git history. Public posts, public assets and any public issue text remain public. Never expose an access token in commits, logs, screenshots, issues or chat; rotate any credentials previously shared.
+
+Health-e Pro is an unofficial integration with a public web API and can change. No live Instagram publish was performed during development. The first real run needs to be verified by the owner. Sources and documentation:
+- [GitHub Actions scheduling and timezone syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onschedule)
+- [GitHub workflow notifications](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs)
+- [Instagram Login](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login)
+- [Instagram content publishing](https://developers.facebook.com/documentation/instagram-platform/content-publishing)

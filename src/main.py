@@ -1,359 +1,160 @@
+"""Weekly orchestration. Preview by default; publish only in the trusted workflow."""
 from __future__ import annotations
 
 import json
 import logging
 import os
+import shutil
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from .healthepro import HealthEProClient, HealthEProConfig
-from .instagram import publish_carousel, raw_github_urls
-from .menu_parser import WeeklyMenu, parse_week
-from .renderer import render_week
-
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO"),
-    format="%(levelname)s %(message)s",
-)
-
-LOG = logging.getLogger("weekly-menu-bot")
+from .instagram import InstagramClient
+from .menu_parser import WeeklyMenu, validate_week
+from .renderer import RenderError, render_week
+from .state import GitJournal, publish_once
 
 ROOT = Path(__file__).resolve().parents[1]
+LA = ZoneInfo("America/Los_Angeles")
+LOG = logging.getLogger("weekly-menu")
+KINDS = ("lunch", "nutrition")
 
 
-def env_bool(
-    name: str,
-    default: bool = False,
-) -> bool:
-    return os.getenv(
-        name,
-        str(default),
-    ).strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }
+def env_bool(name: str, default: bool = False) -> bool:
+    return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
 
 
-def target_monday(
-    today: date | None = None,
-) -> date:
-    override = os.getenv(
-        "WEEK_START",
-        "",
-    ).strip()
+def target_monday(today: date | None = None, override: str | None = None) -> date:
+    today = today or datetime.now(LA).date()
+    override = os.getenv("WEEK_START", "") if override is None else override
+    if override.strip():
+        result = date.fromisoformat(override)
+        if result.weekday() != 0:
+            raise ValueError("WEEK_START must be a Monday.")
+        return result
+    return today + timedelta(days=(7 - today.weekday()) % 7)
 
-    if override:
-        d = date.fromisoformat(
-            override
-        )
 
-        if d.weekday() != 0:
-            raise ValueError(
-                "WEEK_START must be a Monday"
-            )
+def summer_blocked(monday: date) -> bool:
+    """Conservative recurring blackout. Any overlapping weekday blocks the week."""
+    if env_bool("DISABLE_SUMMER_BLACKOUT"):
+        return False
+    start = os.getenv("SUMMER_START", "06-15")
+    end = os.getenv("SUMMER_END", "08-09")
+    bounds = [date.fromisoformat("2000-" + value).strftime("%m-%d") for value in (start, end)]
+    if bounds[0] > bounds[1]:
+        raise ValueError("SUMMER_START must precede SUMMER_END.")
+    return any(bounds[0] <= (monday + timedelta(days=i)).strftime("%m-%d") <= bounds[1] for i in range(5))
 
-        return d
 
-    today = today or date.today()
+def serialize(menu: WeeklyMenu, kind: str) -> dict:
+    return {"kind": kind, "week_start": menu.monday.isoformat(), "days": [
+        {"date": d.day.isoformat(), "no_school": d.no_school, "note": d.note,
+         "categories": {k: v for k, v in d.categories.items() if k.strip().casefold() not in {"condiments", "condiment"}}}
+        for d in menu.days]}
 
-    # Always target the next Monday.
-    # This is ideal for a Sunday scheduled post.
-    days_ahead = (
-        7 - today.weekday()
-    ) % 7
 
-    if days_ahead == 0:
-        days_ahead = 7
+def caption(menu: WeeklyMenu, kind: str) -> str:
+    prefix = "Weekly Lunch Menu" if kind == "lunch" else "Weekly Breakfast / Nutrition Menu"
+    friday = menu.monday + timedelta(days=4)
+    return f"{prefix} — {menu.monday:%B} {menu.monday.day}–{friday:%B} {friday.day}, {friday.year}"
 
-    return today + timedelta(
-        days=days_ahead
+
+def ensure_paths(paths: list[Path], output: Path) -> None:
+    expected = ["01-cover.jpg", "02-monday.jpg", "03-tuesday.jpg", "04-wednesday.jpg",
+                "05-thursday.jpg", "06-friday.jpg"]
+    if [p.name for p in paths] != expected or not all(p.is_file() and p.parent == output for p in paths):
+        raise RuntimeError("Incorrect carousel contents or order.")
+
+
+def run_kind(kind: str, monday: date, *, publish: bool, journal=None) -> str:
+    # An existing reservation wins over newly fetched or changed source data.
+    ig = None
+    if publish:
+        journal.assert_current()
+        previous = journal.read(kind, monday)
+        if previous and previous["status"] == "posted":
+            return "already posted"
+        if previous:
+            ig = InstagramClient(os.environ["INSTAGRAM_ACCESS_TOKEN"], os.environ["INSTAGRAM_USER_ID"])
+            return publish_once(journal, ig, kind, monday, [], "")
+    if publish and summer_blocked(monday):
+        return "summer blackout: no post needed"
+    if kind == "nutrition" and not env_bool("ENABLE_NUTRITION", True):
+        return "disabled"
+    config = HealthEProConfig(
+        organization_id=int(os.environ["HEP_ORG_ID"]), site_id=int(os.environ["HEP_SITE_ID"]),
+        menu_id=int(os.environ["HEP_MENU_ID" if kind == "lunch" else "HEP_SNACK_MENU_ID"]),
     )
+    client = HealthEProClient(config)
+    # Previewing breakfast is allowed and explicitly labeled. Live publication requires confirmation.
+    confirmed = env_bool("ALLOW_BREAKFAST_AS_NUTRITION")
+    menu = client.fetch_week(monday, kind=kind, allow_breakfast_as_nutrition=not publish or confirmed)
+    validation = validate_week(menu, kind=kind)
+    if validation.status == "closed":
+        return "closed: no post needed"
+    if validation.status != "ready":
+        from .healthepro import HealthEProError
+        raise HealthEProError(f"Menu incomplete: {validation.reason}; retry when verified.")
+    output = ROOT / "generated" / "v2" / kind / monday.isoformat()
+    output.mkdir(parents=True, exist_ok=True)
+    paths = render_week(menu, kind=kind, output_dir=output)
+    ensure_paths(paths, output)
+    (output / "menu.json").write_text(json.dumps(serialize(menu, kind), indent=2) + "\n", encoding="utf-8")
+    # Artifacts are separated from historical tracked generated images.
+    preview = ROOT / "previews" / kind
+    preview.mkdir(parents=True, exist_ok=True)
+    for p in [*paths, output / "menu.json"]:
+        shutil.copy2(p, preview / p.name)
+    if not publish:
+        return "preview generated"
+    ig = InstagramClient(os.environ["INSTAGRAM_ACCESS_TOKEN"], os.environ["INSTAGRAM_USER_ID"])
+    health = ig.check_health()
+    if not health.valid:
+        raise RuntimeError("Instagram token invalid; renew the credential in GitHub Secrets.")
+    return publish_once(journal, ig, kind, monday, paths, caption(menu, kind))
 
 
-def months_touched(
-    start: date,
-    end: date,
-) -> list[tuple[int, int]]:
-    out: list[
-        tuple[int, int]
-    ] = []
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    try:
+        today = datetime.now(LA).date()
+        monday = target_monday(today)
+        selected = os.getenv("MENU_KIND", "both")
+        if selected not in ("both", *KINDS):
+            raise ValueError("Invalid MENU_KIND.")
+        publish = not env_bool("DRY_RUN", True)
+        journal = None
+        if publish:
+            if os.getenv("GITHUB_ACTIONS") != "true":
+                raise ValueError("Live publication is only allowed in the GitHub Actions workflow.")
+            if monday != target_monday(today, "") or today.weekday() not in (6, 0):
+                raise ValueError("Live publication is limited to Sunday/Monday for the current target week.")
+            branch = os.environ["BOT_DEFAULT_BRANCH"]
+            if os.getenv("GITHUB_REF") != f"refs/heads/{branch}":
+                raise ValueError("Live publication is only allowed from the default branch.")
+            journal = GitJournal(ROOT, os.environ["GITHUB_REPOSITORY"], branch)
+    except Exception:
+        LOG.error("Invalid workflow configuration or target week; no publication attempted.")
+        return 1
 
-    y = start.year
-    m = start.month
-
-    while (y, m) <= (
-        end.year,
-        end.month,
-    ):
-        out.append(
-            (y, m)
-        )
-
-        if m == 12:
-            y = y + 1
-            m = 1
-        else:
-            m += 1
-
-    return out
-
-
-def serialize(
-    menu: WeeklyMenu,
-) -> dict:
-    return {
-        "week_start": (
-            menu.monday.isoformat()
-        ),
-        "days": [
-            {
-                "date": (
-                    d.day.isoformat()
-                ),
-                "weekday": (
-                    d.day.strftime(
-                        "%A"
-                    )
-                ),
-                "no_school": (
-                    d.no_school
-                ),
-                "note": (
-                    d.note
-                ),
-                "categories": (
-                    d.categories
-                ),
-            }
-            for d in menu.days
-        ],
-    }
-
-
-def caption(
-    menu: WeeklyMenu,
-) -> str:
-    prefix = os.getenv(
-        "CAPTION_PREFIX",
-        "GAWHS Weekly Lunch Menu",
-    )
-
-    friday = (
-        menu.days[-1].day
-    )
-
-    return (
-        f"{prefix} — "
-        f"{menu.monday:%B %-d}"
-        f"–"
-        f"{friday:%B %-d}"
-    )
-
-
-def carousel_order(
-    paths: list[Path],
-) -> list[Path]:
-    """
-    Force the generated carousel into this order:
-
-    01-cover.jpg
-    02-monday.jpg
-    03-tuesday.jpg
-    04-wednesday.jpg
-    05-thursday.jpg
-    06-friday.jpg
-    """
-
-    return sorted(
-        paths,
-        key=lambda path: path.name,
-    )
-
-
-def main() -> None:
-    monday = target_monday()
-
-    friday = (
-        monday
-        + timedelta(days=4)
-    )
-
-    cfg = HealthEProConfig(
-        organization_id=int(
-            os.environ["HEP_ORG_ID"]
-        ),
-        site_id=int(
-            os.environ["HEP_SITE_ID"]
-        ),
-        menu_id=int(
-            os.environ["HEP_MENU_ID"]
-        ),
-    )
-
-    client = HealthEProClient(
-        cfg
-    )
-
-    overwrite_rows = []
-
-    for year, month in (
-        months_touched(
-            monday,
-            friday,
-        )
-    ):
-        overwrite_rows.extend(
-            client.date_overwrites(
-                year,
-                month,
-            )
-        )
-
-    recipes = client.recipes(
-        monday,
-        friday,
-    )
-
-    menu = parse_week(
-        monday,
-        overwrite_rows,
-        recipes,
-    )
-
-    summary = serialize(
-        menu
-    )
-
-    generated_dir = (
-        ROOT / "generated"
-    )
-
-    generated_dir.mkdir(
-        exist_ok=True
-    )
-
-    (
-        generated_dir
-        / "menu.json"
-    ).write_text(
-        json.dumps(
-            summary,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-
-    # Generate all images,
-    # then explicitly force them
-    # into carousel order.
-    paths = carousel_order(
-        render_week(menu)
-    )
-
-    LOG.info(
-        "Generated week %s through %s",
-        monday,
-        friday,
-    )
-
-    LOG.info(
-        "Carousel order: %s",
-        ", ".join(
-            path.name
-            for path in paths
-        ),
-    )
-
-    for d in menu.days:
-        LOG.info(
-            "%s: %s",
-            d.day,
-            (
-                "NO SCHOOL"
-                if d.no_school
-                else d.categories
-            ),
-        )
-
-    dry_run = env_bool(
-        "DRY_RUN",
-        True,
-    )
-
-    token = os.getenv(
-        "INSTAGRAM_ACCESS_TOKEN",
-        "",
-    ).strip()
-
-    user_id = os.getenv(
-        "INSTAGRAM_USER_ID",
-        "",
-    ).strip()
-
-    repository = os.getenv(
-        "GITHUB_REPOSITORY",
-        "",
-    ).strip()
-
-    ref = (
-        os.getenv(
-            "PUBLIC_IMAGE_REF",
-            "",
-        ).strip()
-        or os.getenv(
-            "GITHUB_SHA",
-            "",
-        ).strip()
-    )
-
-    if (
-        dry_run
-        or not token
-        or not user_id
-    ):
-        LOG.info(
-            "DRY RUN: Instagram publishing skipped"
-        )
-
-        return
-
-    if (
-        not repository
-        or not ref
-    ):
-        raise RuntimeError(
-            "GITHUB_REPOSITORY and "
-            "PUBLIC_IMAGE_REF/GITHUB_SHA "
-            "are required for publishing"
-        )
-
-    urls = raw_github_urls(
-        paths,
-        repository,
-        ref,
-    )
-
-    LOG.info(
-        "Publishing carousel URLs "
-        "in this order: %s",
-        ", ".join(urls),
-    )
-
-    media_id = publish_carousel(
-        urls,
-        caption(menu),
-        user_id,
-        token,
-    )
-
-    LOG.info(
-        "Instagram carousel "
-        "published successfully: %s",
-        media_id,
-    )
+    failed = False
+    for kind in KINDS if selected == "both" else (selected,):
+        try:
+            LOG.info("%s: %s (%s)", kind, run_kind(kind, monday, publish=publish, journal=journal), monday)
+        except Exception as exc:
+            # Never print raw API exceptions, response bodies, or credential-bearing URLs.
+            # Our custom API/state errors are sanitized; arbitrary exceptions are not.
+            from .state import StateError
+            from .healthepro import HealthEProError
+            from .instagram import InstagramPublishError
+            safe = isinstance(exc, (StateError, HealthEProError, InstagramPublishError, RenderError))
+            msg = str(exc) if safe else ("Missing or invalid configuration, incomplete menu, rendering or token problem.")
+            LOG.error("%s: %s [%s]", kind, msg, type(exc).__name__)
+            failed = True
+    return int(failed)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
