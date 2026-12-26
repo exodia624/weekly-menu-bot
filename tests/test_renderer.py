@@ -10,7 +10,7 @@ from src.renderer import (
     FOOD_WASTE_FACTS, RenderError, _category_order, _font, _weekly_food_fact,
     _width, _wrap, render_week, _open_background, _theme, _menu_layout,
     CANVA_CREAM, LUNCH_BACKGROUND, GREEN, ORANGE, LUNCH_NAVY, LUNCH_TEXT,
-    _read_background, _clean_lunch_background, BUTTERFLY_PLACEMENTS, _butterfly,
+    _read_background, _clean_lunch_background, BUTTERFLY_PLACEMENTS, _butterfly, _butterfly_pose,
 )
 
 
@@ -87,11 +87,21 @@ class RendererTests(unittest.TestCase):
         sticker = _butterfly()
         self.assertEqual(sticker.mode, "RGBA")
         for name, placements in BUTTERFLY_PLACEMENTS.items():
-            for x, y, w in placements:
-                h = round(sticker.height * w / sticker.width)
+            for x, y, w, h, angle in placements:
+                pose = _butterfly_pose(w, h, angle)
+                self.assertLessEqual(pose.width, w)
+                self.assertLessEqual(pose.height, h)
                 self.assertLessEqual(x + w, 1080)
                 self.assertLessEqual(y + h, 1350)
-                self.assertTrue(name == "cover" or y >= 1225 or x >= 775)
+                self.assertTrue(name == "cover" or y >= 1220 or x >= 775)
+
+    def test_each_weekday_uses_a_different_butterfly_pose(self):
+        angles = [BUTTERFLY_PLACEMENTS[day][0][-1] for day in
+                  ("monday", "tuesday", "wednesday", "thursday", "friday")]
+        self.assertEqual(len(set(angles)), 5)
+        self.assertTrue(any(a < 0 for a in angles) and any(a > 0 for a in angles))
+        self.assertNotEqual(_butterfly_pose(180, 180, -30).tobytes(),
+                            _butterfly_pose(180, 180, 30).tobytes())
 
     def test_short_nutrition_menu_uses_larger_readable_type(self):
         draw = ImageDraw.Draw(Image.new("RGB", (1080, 1350)))

@@ -230,13 +230,15 @@ def _blue_background(image: Image.Image) -> Image.Image:
 # artwork is identical, so clean sections of Monday/Thursday provide an exact
 # caterpillar-free reference for lunch, including fruit edges.
 # Placements stay outside the typography and menu-content rectangles.
+# Each entry is (left, top, box width, box height, counterclockwise angle).
+# Fixed per-day poses make repeated exports deterministic.
 BUTTERFLY_PLACEMENTS = {
-    "cover": [(255, 12, 168), (545, 845, 190)],
-    "monday": [(185, 1225, 175)],
-    "tuesday": [(790, 782, 180)],
-    "wednesday": [(795, 283, 185)],
-    "thursday": [(820, 655, 180)],
-    "friday": [(850, 476, 185)],
+    "cover": [(255, 5, 175, 125, 12), (535, 825, 215, 190, -18)],
+    "monday": [(175, 1221, 205, 128, -23)],
+    "tuesday": [(785, 760, 195, 185, 28)],
+    "wednesday": [(790, 263, 210, 190, -36)],
+    "thursday": [(810, 630, 205, 185, 48)],
+    "friday": [(835, 452, 210, 185, -12)],
 }
 
 
@@ -289,17 +291,29 @@ def _butterfly():
         raise RenderError("Required lunch-butterfly.png is missing or invalid.") from None
 
 
+@lru_cache(maxsize=16)
+def _butterfly_pose(width: int, height: int, angle: int):
+    # Rotate the RGBA illustration before fitting it into its reserved box.
+    # Expanding the canvas avoids cropping wingtips at larger angles.
+    sticker = _butterfly().rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+    bounds = sticker.getchannel("A").getbbox()
+    if bounds is None:
+        raise RenderError("Butterfly artwork is empty.")
+    sticker = sticker.crop(bounds)
+    sticker.thumbnail((width, height), Image.Resampling.LANCZOS)
+    return sticker
+
+
 def _open_background(name: str, kind="lunch"):
     if kind == "nutrition":
         return _read_background(name)
     image = _blue_background(_clean_lunch_background(name))
-    sticker = _butterfly()
-    for x, y, width in BUTTERFLY_PLACEMENTS[name]:
-        height = round(sticker.height * width / sticker.width)
-        if x + width > image.width or y + height > image.height:
+    for x, y, width, height, angle in BUTTERFLY_PLACEMENTS[name]:
+        if x < 0 or y < 0 or x + width > image.width or y + height > image.height:
             raise RenderError("Butterfly artwork exceeds the poster.")
-        resized = sticker.resize((width, height), Image.Resampling.LANCZOS)
-        image.paste(resized, (x, y), resized)
+        sticker = _butterfly_pose(width, height, angle)
+        image.paste(sticker, (x + (width - sticker.width) // 2,
+                              y + (height - sticker.height) // 2), sticker)
     return image
 
 
